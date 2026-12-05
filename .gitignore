@@ -31,3 +31,23 @@ build/
 
 ### VS Code ###
 .vscode/
+### Secrets / local config ###
+.env
+*.pem
+*.key
+application-local.yml
+application-local.properties
+
+### Logs ###
+*.log
+logs/
+
+### OS ###
+.DS_Store
+Thumbs.db
+
+### IntelliJ ###
+out/
+
+### Claude Code ###
+.claude/settings.local.json
