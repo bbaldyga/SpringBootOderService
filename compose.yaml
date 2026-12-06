@@ -32,6 +32,22 @@ services:
       MOCKSERVER_INITIALIZATION_JSON_PATH: /config/initializer.json
     volumes:
       - ./mockserver/initializer.json:/config/initializer.json:ro
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/orders
+      DB_USERNAME: orders
+      DB_PASSWORD: orders
+      PAYMENTS_BASE_URL: http://payments-stub:1080
+      JWT_ISSUER_URI: http://localhost:8081/realms/orders
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWKSETURI: http://keycloak:8080/realms/orders/protocol/openid-connect/certs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments-stub:
+        condition: service_started
 
 volumes:
   pgdata:

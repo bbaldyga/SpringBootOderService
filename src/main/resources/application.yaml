@@ -19,8 +19,16 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: ${JWT_ISSUER_URI:http://localhost:8081/realms/orders}
+
 management:
   endpoints:
     web:
       exposure:
-        include: health, info
+        include: health, info, prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+  payments:
+    base-url: ${PAYMENTS_BASE_URL:http://localhost:1080}

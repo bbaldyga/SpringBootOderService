@@ -1,3 +1,50 @@
+![CI](https://github.com/bbaldyga/SpringBootOderService/actions/workflows/ci.yml/badge.svg)
+
+## Running locally
+
+Requirements: Docker (with Compose). Nothing else is needed to run the app.
+
+```bash
+docker compose up --build -d
+```
+
+This starts:
+
+| Service | Port | Purpose |
+|---|---|---|
+| `app` | 8080 | the Order Service |
+| `postgres` | 5432 | database (Flyway applies the migrations on startup) |
+| `keycloak` | 8081 | identity provider with the `orders` realm imported |
+| `payments-stub` | 1080 | MockServer playing the external payment service |
+
+Check that it works:
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+Stop everything with `docker compose down` (add `-v` to also remove the database volume).
+
+### Configuration
+
+All settings come from environment variables, so no secrets are baked into the image. The defaults in `application.yaml` are for local development.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DB_URL` | `jdbc:postgresql://localhost:5432/orders` | JDBC URL |
+| `DB_USERNAME` / `DB_PASSWORD` | `orders` / `orders` | database credentials (development values) |
+| `JWT_ISSUER_URI` | `http://localhost:8081/realms/orders` | expected `iss` claim of the tokens |
+| `PAYMENTS_BASE_URL` | `http://localhost:1080` | payment service |
+
+The credentials in `compose.yaml` and in the Keycloak realm file are throwaway development values for local use only. A real deployment would inject them from a secret store.
+
+### Two Keycloak addresses in Docker
+
+Tokens are requested from the host, so their `iss` claim is `http://localhost:8081/realms/orders`. Inside the Docker network that address does not reach Keycloak, so the app container cannot use it for discovery. The `app` service therefore sets two things separately:
+
+- `JWT_ISSUER_URI` (`localhost:8081`): only compared with the `iss` claim of incoming tokens.
+- `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWKSETURI` (`http://keycloak:8080/...`): where the app downloads the signing keys from, using the Docker service name.
+
 ## Transactions and the self-invocation pitfall
 
 `@Transactional` works through a proxy. Spring wraps the bean (e.g. `OrderService`)
@@ -37,6 +84,30 @@ the order and the stock changes are rolled back together.
 
 The service is an OAuth2 **resource server**: it does not issue tokens, it only validates
 JWTs issued by Keycloak and authorizes requests based on the roles inside the token.
+
+## Observability
+
+Spring Boot Actuator with Micrometer exposes metrics in Prometheus format.
+
+| Endpoint | Access | Purpose |
+|---|---|---|
+| `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` | public | health and probes |
+| `/actuator/prometheus` | public | metrics for Prometheus |
+| `/actuator/info` | requires a token | |
+
+Metrics include JVM, HikariCP connection pool, and per-endpoint request counters and latencies (`http_server_requests_seconds_*`, tagged with URI and status).
+
+The Prometheus endpoint is public so a scraper can read it without a JWT. **In production it should not be reachable from the internet**: either restrict it at the network level or move the management endpoints to a separate port (`management.server.port`).
+
+Handy example: how many orders ended with which status.
+
+```bash
+curl -s http://localhost:8080/actuator/prometheus | grep 'uri="/orders"'
+```
+
+### Spring vs Quarkus
+
+Spring Boot Actuator and Micrometer are part of the default Spring stack (one dependency adds the Prometheus registry). In Quarkus the same is provided by the `quarkus-micrometer` extension.
 
 ### Running Keycloak and getting a token
 
@@ -121,6 +192,7 @@ Run everything with `./mvnw verify`. Docker must be running, because the tests s
 
 PostgreSQL is wired in with `@ServiceConnection` on a `@TestConfiguration` bean, so no connection properties are needed. The payment service URL is injected with `@DynamicPropertySource`. Seed products from the migration stay in the test database, so tests create their own data with unique names.
 
+
 ### Payment call inside the database transaction
 
 `OrderService.create` calls the payment service while the DB transaction is still open. If the payment is rejected or fails, the exception rolls back the order and the stock changes together, which keeps the data consistent and is covered by the integration test.
@@ -132,3 +204,49 @@ The trade-off is that a slow payment service keeps a DB connection and row locks
 - Quarkus Dev Services start containers automatically when no datasource is configured. In Spring Boot the container is declared explicitly (`@ServiceConnection`), which is more code but nothing happens implicitly.
 - `@QuarkusTest` boots the full application for every test class. Spring offers test slices (`@WebMvcTest`, `@DataJpaTest`) that load only the needed part of the context, so controller and repository tests start much faster.
 - `@InjectMock` in Quarkus corresponds to `@MockitoBean` in Spring.
+
+## Load test (k6)
+
+The script `k6/load-test.js` ramps up to 10 virtual users for about 90 seconds. Each user randomly reads a customer (60%), lists the customer's orders with paging and sorting (20%), or places an order (20%), which goes through the database transaction and the payment stub.
+
+Credentials are passed as variables, nothing is stored in the repo.
+
+```bash
+# one-time preparation: enough stock for the product used by the test
+docker compose exec postgres psql -U orders -d orders \
+  -c "UPDATE product SET stock_quantity = 1000000 WHERE product_name = 'Mysz';"
+
+k6 run -e CLIENT_ID=<client> -e KC_USER=<user> -e KC_PASSWORD=<password> k6/load-test.js
+```
+
+Thresholds: error rate below 1%, p95 below 500 ms, order conflicts below 10%.
+
+### Result
+
+Run locally with everything in Docker on one machine (<CPU, e.g. 12 cores>), 10 virtual users, 200 ms pause between requests:
+
+| Metric | Value |
+|---|---|
+| Requests | 3698 (about 41 req/s) |
+| Failed requests | 0.00% |
+| Latency p95 | 9.21 ms |
+| Latency average | 4.15 ms |
+| Order conflicts (HTTP 409) | 5.97% (44 of 736 orders) |
+
+The throughput reflects the pause in the script (10 users x 5 iterations per second), not the capacity of the service, so the useful numbers are latency and error rate at this load.
+
+### Order conflicts (409)
+
+All virtual users order the same product, and `Product` uses optimistic locking (`@Version`). When two transactions modify the same row at the same time, the second one fails with `ObjectOptimisticLockingFailureException`, which the API maps to HTTP 409 and the client is expected to retry. This is intended behavior and the k6 script counts it separately from real errors.
+
+The alternative is a pessimistic lock on the product rows, which removes the conflicts but serializes orders for the same product and lowers throughput (products would have to be locked in a fixed order to avoid deadlocks).
+
+
+## Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `master` and on every pull request:
+
+1. builds the project and runs all tests with `./mvnw verify` (Java 21, Testcontainers on the runner's Docker),
+2. builds the Docker image.
+
+The tests need no secrets: PostgreSQL is started by Testcontainers, tokens are simulated with the Spring Security test support and the payment service is a MockServer.
