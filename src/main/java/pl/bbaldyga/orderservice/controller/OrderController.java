@@ -2,6 +2,8 @@ package pl.bbaldyga.orderservice.controller;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
@@ -11,7 +13,6 @@ import pl.bbaldyga.orderservice.repository.OrderSummary;
 import pl.bbaldyga.orderservice.service.OrderService;
 
 import java.net.URI;
-import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -32,7 +33,7 @@ public class OrderController {
     }
 
     @GetMapping("/customers/{customerId}/orders")
-    public List<OrderSummary> getByCustomer(@PathVariable Long customerId) {
-        return orderService.getSummariesByCustomer(customerId);
+    public Page<OrderSummary> getByCustomer(@PathVariable Long customerId, Pageable pageable) {
+        return orderService.getSummariesByCustomer(customerId, pageable);
     }
 }
