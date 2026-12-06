@@ -13,6 +13,7 @@ import pl.bbaldyga.orderservice.entity.Order;
 import pl.bbaldyga.orderservice.entity.Product;
 import pl.bbaldyga.orderservice.exception.InvalidSortException;
 import pl.bbaldyga.orderservice.exception.NotFoundException;
+import pl.bbaldyga.orderservice.payment.PaymentClient;
 import pl.bbaldyga.orderservice.repository.CustomerRepository;
 import pl.bbaldyga.orderservice.repository.OrderRepository;
 import pl.bbaldyga.orderservice.repository.OrderSummary;
@@ -28,14 +29,18 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class OrderService {
 
+    private static final Set<String> ALLOWED_SORT = Set.of("id", "createdAt", "status", "total");
+
     private final OrderRepository orderRepository;
     private final CustomerRepository customerRepository;
     private final ProductRepository productRepository;
-    private static final Set<String> ALLOWED_SORT = Set.of("id", "createdAt", "status", "total");
+    private final PaymentClient paymentClient;
 
     @Transactional
     public OrderResponse create(CreateOrderRequest request) {
-        Customer customer = customerRepository.findById(request.customerId()).orElseThrow(() -> new NotFoundException("Customer " + request.customerId() + " not found"));
+        Customer customer = customerRepository.findById(request.customerId())
+                .orElseThrow(() -> new NotFoundException("Customer " + request.customerId() + " not found"));
+
         Map<String, Product> products = productRepository
                 .findByProductNameIn(request.orderItems().stream().map(OrderItemRecord::productName).toList())
                 .stream()
@@ -44,7 +49,6 @@ public class OrderService {
         BigDecimal total = request.orderItems().stream()
                 .map(i -> i.unitPrice().multiply(BigDecimal.valueOf(i.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-
 
         Order newOrder = new Order(customer, total);
         for (OrderItemRecord item : request.orderItems()) {
@@ -56,8 +60,10 @@ public class OrderService {
             newOrder.addItem(item.productName(), item.quantity(), item.unitPrice());
         }
 
-        orderRepository.save(newOrder);
-        return OrderResponse.from(newOrder);
+        Order saved = orderRepository.save(newOrder);
+        paymentClient.charge(saved.getId(), saved.getTotal());
+        saved.markPaid();
+        return OrderResponse.from(saved);
     }
 
     @Transactional(readOnly = true)
@@ -68,13 +74,13 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-
     public Page<OrderSummary> getSummariesByCustomer(Long customerId, Pageable pageable) {
         pageable.getSort().forEach(order -> {
             if (!ALLOWED_SORT.contains(order.getProperty())) {
                 throw new InvalidSortException("Sorting by '" + order.getProperty() + "' is not allowed");
             }
         });
+
         if (!customerRepository.existsById(customerId)) {
             throw new NotFoundException("Customer " + customerId + " not found");
         }

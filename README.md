@@ -106,3 +106,29 @@ does not add on its own, so CSRF protection adds nothing here.
 In Quarkus the same setup is done with the OIDC extension configured in `application.properties`
 (including the path of the role claim) and `@RolesAllowed` on endpoints. In Spring Security the
 filter chain is configured in code (`SecurityFilterChain`), and role mapping is a custom converter.
+
+## Testing
+
+Run everything with `./mvnw verify`. Docker must be running, because the tests start PostgreSQL via Testcontainers.
+
+| Layer | Annotation | What it covers |
+|---|---|---|
+| Controllers | `@WebMvcTest` + MockMvc | HTTP contract of every endpoint: status codes, JSON bodies, validation errors, ProblemDetail, 401 without a token, 403 for the wrong role. Services are replaced with `@MockitoBean`; tokens come from the `jwt()` post-processor. |
+| Repositories | `@DataJpaTest` + Testcontainers | Derived queries, the `@Query` projection with paging and sorting, `@EntityGraph`, lazy loading, unique constraints, optimistic locking. Runs on real PostgreSQL with the Flyway migrations, not on H2. |
+| Service logic | Mockito (no Spring) | Order creation rules in isolation: unknown customer or product, insufficient stock, payment failures. |
+| Payment client | MockServer (in-process) | Real HTTP calls: approved, declined (402), declined in body, 5xx, service not reachable. |
+| End to end | `@SpringBootTest` + Testcontainers + MockServer | The whole order flow with real transactions. Verifies rollback: insufficient stock on the second item, payment rejected after the order was already inserted, payment service down. |
+
+PostgreSQL is wired in with `@ServiceConnection` on a `@TestConfiguration` bean, so no connection properties are needed. The payment service URL is injected with `@DynamicPropertySource`. Seed products from the migration stay in the test database, so tests create their own data with unique names.
+
+### Payment call inside the database transaction
+
+`OrderService.create` calls the payment service while the DB transaction is still open. If the payment is rejected or fails, the exception rolls back the order and the stock changes together, which keeps the data consistent and is covered by the integration test.
+
+The trade-off is that a slow payment service keeps a DB connection and row locks open. Also, if the payment succeeds but the commit fails afterwards, the customer has been charged for an order that does not exist. A production system would avoid this by saving the order as `PENDING`, committing, and then charging (outbox pattern or a saga with a compensating refund). This project keeps the simple version on purpose.
+
+### Spring vs Quarkus: testing
+
+- Quarkus Dev Services start containers automatically when no datasource is configured. In Spring Boot the container is declared explicitly (`@ServiceConnection`), which is more code but nothing happens implicitly.
+- `@QuarkusTest` boots the full application for every test class. Spring offers test slices (`@WebMvcTest`, `@DataJpaTest`) that load only the needed part of the context, so controller and repository tests start much faster.
+- `@InjectMock` in Quarkus corresponds to `@MockitoBean` in Spring.

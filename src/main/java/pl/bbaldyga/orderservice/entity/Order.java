@@ -13,7 +13,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 @Entity
 @Getter
@@ -34,7 +33,7 @@ public class Order {
     @Column(nullable = false)
     private OrderStatus status;
 
-    @Column(nullable = false,precision = 12, scale = 2)
+    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal total;
 
     @Column(nullable = false)
@@ -43,7 +42,7 @@ public class Order {
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<OrderItem> items = new ArrayList<>();
 
-    public Order( Customer customer, BigDecimal total) {
+    public Order(Customer customer, BigDecimal total) {
         this.customer = customer;
         this.status = OrderStatus.NEW;
         this.total = total;
@@ -69,5 +68,9 @@ public class Order {
 
     public List<OrderItem> getItems() {
         return Collections.unmodifiableList(items);
+    }
+
+    public void markPaid() {
+        this.status = OrderStatus.PAID;
     }
 }
